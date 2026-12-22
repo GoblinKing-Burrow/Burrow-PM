@@ -1,0 +1,40 @@
+{
+  "id": "burrow-pm",
+  "name": "Projeckt MisManagement",
+  "version": "2026.12.22",
+  "server": "server/index.mjs",
+  "ui": {
+    "control": "ui/control.js",
+    "settings": "ui/settings.js"
+  },
+  "contributions": {
+    "settings": [
+      {
+        "id": "configuration",
+        "navigation": {
+          "title": "Projeckt MisManagement"
+        },
+        "primary": {
+          "title": "Project rules",
+          "capability": "settingsUi"
+        }
+      }
+    ],
+    "taskBoard": {
+      "title": "PM",
+      "editor": true,
+      "selection": true,
+      "projectContext": true,
+      "projectContextRoute": {
+        "path": "/operator",
+        "bind": "configure",
+        "recipientField": "leadAgentId",
+        "skillsField": "managementSkillIds",
+        "assignmentsField": "skillAssignments",
+        "revoke": "resetProject",
+        "restricted": "queue-only",
+        "delegated": "delegated"
+      }
+    }
+  }
+}

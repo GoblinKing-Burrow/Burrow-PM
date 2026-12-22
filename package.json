@@ -1,0 +1,14 @@
+{
+  "name": "burrow-pm",
+  "version": "2026.12.22",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GoblinKing-Burrow/Burrow-PM.git"
+  },
+  "homepage": "https://github.com/GoblinKing-Burrow/Burrow-PM"
+}
