@@ -73,7 +73,7 @@ function applyDecision(record, result, at) {
   if (!isDecisionOpen(record) && !record.settledAt) record.settledAt = at();
   return changed;
 }
-// Park in PM only: the card keeps its board status, assignee, pin and queue
+// Park in PM only: the card keeps its board status, assignee and queue
 // position, and the released work order is retained whole for the caller to
 // resume. Clearing the slot and recording the decision share one save, so the
 // active work order can never be dropped by a crash between them.

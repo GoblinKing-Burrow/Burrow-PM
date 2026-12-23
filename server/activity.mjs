@@ -1,3 +1,4 @@
+import { fail } from './domain.mjs';
 import { createHash } from 'node:crypto';
 
 // Core group-session-id.mjs: generation zero uses the literal room ID;
@@ -15,4 +16,15 @@ export function roomBusy(runs, agentId, channelId, caller, order) {
   return runs.some(run => run.agentId === agentId &&
     !(caller?.agentId === agentId && caller.runId && caller.runId === run.runId) &&
     (inRoom(run, channelId) || (run.runId && order?.receipt?.inline && run.runId === order.receipt.runId)));
+}
+
+export async function readActivity(context, agentIds, check) {
+  const runs = [];
+  for (let i = 0; i < agentIds.length; i += 100) {
+    check();
+    const page = await context.agents.runs.activity({ agentIds: agentIds.slice(i, i + 100) });
+    if (!Array.isArray(page.runs)) fail('activity_unknown', 503);
+    runs.push(...page.runs);
+  }
+  return runs;
 }

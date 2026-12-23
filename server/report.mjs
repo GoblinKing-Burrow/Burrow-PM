@@ -108,6 +108,8 @@ export function toolResult(input, result) {
       ok: true,
       observedAt: r.observedAt,
       queued: r.queue.includes(id),
+      honorTaskAssignments: r.rules?.honorTaskAssignments === true,
+      assignmentBlock: r.blocked?.find(b => b.type === 'assignment' && b.taskId === id) ?? null,
       active: order(r.activeOrders.find((a) => a.taskId === id)),
       decision: r.decisions[id] ?? null,
       task,
@@ -127,6 +129,7 @@ export function toolResult(input, result) {
     paused: r.paused,
     inHours: r.inHours,
     compact: true,
+    honorTaskAssignments: r.rules?.honorTaskAssignments === true,
     detail:
       'Use report with taskId for card and exact decision, or section and offset for live pages.',
     sections,

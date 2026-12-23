@@ -1,16 +1,15 @@
-import { inRoom, roomBusy } from './activity.mjs';
+import { inRoom, roomBusy, readActivity } from './activity.mjs';
 import { ALL, combined, includesProject, inventory, membership, elsewhere, cardRules } from './scope.mjs';
 import { orders, orderFor, reserved, setOrders, release, unqueued } from './orders.mjs';
 import { requestDecision, refreshDecisions, openDecisions } from './decisions.mjs';
-import { handoffCheck, eligible, native, nudge, snapshot, answersFor } from './management.mjs';
+import { handoffCheck, workerPool, eligible, native, nudge, snapshot, answersFor } from './management.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { config, fail, text, ids, object, validateAnswers, inHours, communication, brief, taskLink, template, answerRules, questionsFor } from './domain.mjs';
-import { coreAdapter, engineerWake, leadershipSettings, pinBoard } from './core.mjs';
+import { config, fail, text, ids, object, validateAnswers, inHours, communication, taskLink, template, answerRules, questionsFor } from './domain.mjs';
+import { coreAdapter, engineerWake, leadershipSettings } from './core.mjs';
 const KEY = 'pm-state-v1';
 const empty = () => ({ version: 1, revision: 0, projects: {}, templates: {}, cursor: null, completions: [], runtimeEvidenceAt: null });
-const pinActive = task => ['in_progress', 'review', 'parked'].includes(task.status);
-const initial = rules => ({ rules, paused:false, decisions:{}, draft:null, queue: [], recommendation: null, answers: {}, pins: {}, active: null, approvals: {}, evidence: [], snapshot: null });
+const initial = rules => ({ rules, paused:false, decisions:{}, draft:null, queue: [], recommendation: null, answers: {}, active: null, approvals: {}, evidence: [], snapshot: null });
 export function createService(context, { now = () => new Date() } = {}) {
   let tail = Promise.resolve();
   const serial = fn => { const result = tail.then(fn); tail = result.catch(() => {}); return result; };
@@ -21,6 +20,7 @@ export function createService(context, { now = () => new Date() } = {}) {
       setOrders(p, orders(p));
       for (const a of orders(p)) a.channelId ??= p.rules.channelId;
       p.draft ??= null;
+      p.rules.honorTaskAssignments ??= false;
       p.rules.instructions ??= '';
       p.rules.overrideStandingRules ??= false;
       p.rules.managementSkillIds ??= [];
@@ -96,7 +96,6 @@ export function createService(context, { now = () => new Date() } = {}) {
         event(p, 'slot_released', { ...(actor ? {agentId:actor} : {}), taskId: a.taskId, activeId: a.id, reason: task?.status ?? 'deleted' });
         release(p, a); p.queue = p.queue.filter(id => id !== a.taskId); changed = true;
       }
-      if (!task || ['done', 'cancelled'].includes(task.status)) delete p.pins[a.taskId];
     }
     return changed;
   }
@@ -122,12 +121,6 @@ export function createService(context, { now = () => new Date() } = {}) {
   function setDraft(p, selected, append) {
     p.draft = append ? [...new Set([...(p.draft ?? p.queue), ...selected])] : selected;
     p.requestedOrder = null; p.recommendation = null;
-  }
-  function syncPin(p, task) {
-    const pin = p.pins[task.id];
-    if (!pin) return;
-    if (['done', 'cancelled'].includes(task.status)) delete p.pins[task.id];
-    else { pin.agentId = task.assignedAgentId; pin.enabled = pinActive(task); pin.title = task.title; }
   }
   async function live(state = null) {
     state = state ? structuredClone(state) : await read();
@@ -216,7 +209,7 @@ export function createService(context, { now = () => new Date() } = {}) {
         delete state.projects[projectId];
       } else if (action === 'configure') {
         const p = Object.hasOwn(state.projects, input.projectId) ? state.projects[input.projectId] : undefined;
-        const rules = config({ ...input, questions: input.questions ?? p?.rules.questions ?? [] });
+        const rules = config({ honorTaskAssignments: p?.rules.honorTaskAssignments, ...input, questions: input.questions ?? p?.rules.questions ?? [] });
         Object.assign(rules, await leadershipSettings(context, input, p?.rules));
         if (p?.rules.skillAssignments.length && input.skillAssignments === undefined) fail('refresh_settings_to_confirm_engineer_skills', 409);
         if (rules.projectId === ALL) {
@@ -234,13 +227,14 @@ export function createService(context, { now = () => new Date() } = {}) {
         }
         if (rules.defaultTemplateId && !Object.hasOwn(state.templates, rules.defaultTemplateId)) fail('template_not_found', 404);
         if (p) {
-          const changed = ['leadAgentId','channelId','mode','scope','agentIds','instructions','overrideStandingRules','managementSkillIds','skillAssignments','projectIds']
+          const changed = ['honorTaskAssignments','leadAgentId','channelId','mode','scope','agentIds','instructions','overrideStandingRules','managementSkillIds','skillAssignments','projectIds']
             .filter(key => !isDeepStrictEqual(p.rules[key], rules[key]));
           if (changed.length) {
             // Old intent belongs to the previous configuration. Never submit it
             // under another lead or replay a work order on a room change.
             delete p.leadTurn;
             delete p.dispatchNotice;
+            delete p.ownerCheckpoint;
             if (orders(p).length || Object.values(p.decisions ?? {}).some(d => d.resumeActive)) {
               event(p, 'authority_changed', { actor:'operator', changed, taskIds: [...orders(p).map(a => a.taskId),
                 ...Object.keys(p.decisions ?? {}).filter(id => p.decisions[id].resumeActive)] });
@@ -283,13 +277,6 @@ export function createService(context, { now = () => new Date() } = {}) {
           const answers = state.projects[task.projectId]?.answers ?? state.savedAnswers?.[task.projectId] ?? p.answers;
           answers[input.taskId] = input.answers;
           if (combined(p) && answers === p.answers) (p.answerSources ??= {})[task.id] = task.projectId;
-        } else if (action === 'pin') {
-          const task = ownTask(p,await coreAdapter(context).task(input.taskId));
-          if (input.enabled === false) delete p.pins[task.id];
-          else {
-            if (['done', 'cancelled'].includes(task.status)) fail('terminal_task_pin_invalid');
-            p.pins[task.id] = { projectId:task.projectId, objective: text(input.objective, 'objective'), criteria: text(input.criteria, 'criteria'), limits: text(input.limits, 'limits'), agentId: task.assignedAgentId, title: task.title, enabled: pinActive(task) };
-          }
         } else if (action === 'approve') {
           if (input.kind !== 'withdraw') fail('approval_kind_invalid');
           const taskId = text(input.taskId, 'task_id');
@@ -329,19 +316,18 @@ export function createService(context, { now = () => new Date() } = {}) {
       if (op === 'sync' || op === 'report') {
         const tasks = await inventory(core, p);
         if (!Array.isArray(tasks)) fail('tasks_response_invalid', 502);
-        for (const task of tasks) { ownTask(p, task); syncPin(p, task); }
+        for (const task of tasks) ownTask(p, task);
         await reconcile(p, core, tasks);
         snapshot(p, tasks, now());
         const room = await core.channel(p.rules.channelId);
         requireHours(p);
         const roster = (await context.agents.list()).filter(native).map(a=>a.id);
-        const agentIds = roster.filter(id=>room.channel?.participantAgentIds.includes(id)), activity = { runs: [] };
-        for (let i = 0; i < agentIds.length; i += 100) {
-          requireHours(p);
-          const page = await context.agents.runs.activity({ agentIds: agentIds.slice(i, i + 100) });
-          if (!Array.isArray(page.runs)) fail('activity_unknown', 503);
-          activity.runs.push(...page.runs);
-        }
+        const members = roster.filter(id => room.channel?.participantAgentIds.includes(id));
+        const activity = { runs: await readActivity(context, members, () => requireHours(p)) };
+        const pool = workerPool(p, members, activity.runs, other, caller);
+        const byId = new Map(tasks.map(t => [t.id, t]));
+        const assignmentBlocks = p.queue.map(id => byId.get(id))
+          .filter(t => t && !other.cards.has(t.id) && eligible(p, t)).map(pool.block).filter(Boolean);
         const evidence = [...p.evidence, ...completionsFor(state,p).filter(e => inRoom(e, p.rules.channelId) && tasks.some(t => t.assignedAgentId === e.agentId)).map(e => ({ type: 'runtime_completion', ...e }))];
         const concerns = await collectConcerns(state, p, core, tasks, activity, caller);
         const latestSignals = new Map();
@@ -360,7 +346,7 @@ export function createService(context, { now = () => new Date() } = {}) {
         if (combined(p)) delete p.snapshot;
         await save(state);
         return { ok: true, observedAt: stamp(), rules:p.rules, paused:p.paused !== false, inHours:inHours(p.rules,now()), requestedOrder:p.requestedOrder,
-          queue:p.queue, draft:p.draft, activeOrders:orders(p), unqueuedInProgress:unqueued(p,tasks).filter(t=>!other.cards.has(t.id)).map(t=>t.id), dispatchNotice:p.dispatchNotice, decisions:p.decisions, pending:openDecisions(p), eligibleAgents:roster.filter(id=>!reserved(p,id) && !other.workers.has(id) && room.channel?.participantAgentIds.includes(id) && (!p.rules.agentIds || p.rules.agentIds.includes(id)) && !roomBusy(activity.runs,id,p.rules.channelId,caller)), landed: observed.filter(t => t.status === 'done'), active: p.active, tasks: observed, concerns, evidence, runtimeActivity: activity, room, blocked: [...dependencyBlocks, ...currentSignals.filter(e => ['blocker', 'wait'].includes(e.type))], stalled: currentSignals.filter(e => e.type === 'stall_declared' && !dependencyBlocks.some(block => block.taskId === e.taskId)), needsOperatorDecision: currentSignals.filter(e => e.type === 'decision_needed'), approvedDecisions: Object.entries(p.approvals), runtimeEvidenceCheckpoint: { cursor: state.cursor, at: state.runtimeEvidenceAt }, gaps: integrationGaps };
+          queue:p.queue, draft:p.draft, activeOrders:orders(p), unqueuedInProgress:unqueued(p,tasks).filter(t=>!other.cards.has(t.id)).map(t=>t.id), dispatchNotice:p.dispatchNotice, decisions:p.decisions, pending:openDecisions(p), eligibleAgents:pool.workers, landed: observed.filter(t => t.status === 'done'), active: p.active, tasks: observed, concerns, evidence, runtimeActivity: activity, room, blocked: [...dependencyBlocks, ...assignmentBlocks, ...currentSignals.filter(e => ['blocker', 'wait'].includes(e.type))], stalled: currentSignals.filter(e => e.type === 'stall_declared' && !dependencyBlocks.some(block => block.taskId === e.taskId)), needsOperatorDecision: currentSignals.filter(e => e.type === 'decision_needed'), approvedDecisions: Object.entries(p.approvals), runtimeEvidenceCheckpoint: { cursor: state.cursor, at: state.runtimeEvidenceAt }, gaps: integrationGaps };
       }
       if (op === 'recommend') {
         const taskIds = ids(input.taskIds), rationale = text(input.rationale, 'rationale');
@@ -380,38 +366,61 @@ export function createService(context, { now = () => new Date() } = {}) {
         const agents = await context.agents.list();
         if (!agents.some(a=>a.id === p.rules.leadAgentId && native(a))) fail('lead_unavailable',409);
         if ((p.rules.agentIds && !p.rules.agentIds.includes(agentId)) || !agents.some(a => a.id === agentId && native(a))) fail('assignee_unavailable', 409);
-        requireHours(p);
-        const activity = await context.agents.runs.activity({ agentIds: [agentId] });
-        if (!Array.isArray(activity.runs)) fail('activity_unknown', 503);
-        if (roomBusy(activity.runs,agentId,p.rules.channelId,caller)) {
+        const room = await core.channel(p.rules.channelId);
+        const members = agents.filter(native).map(a => a.id).filter(id => room.channel?.participantAgentIds.includes(id));
+        if (!members.includes(agentId) || !members.includes(p.rules.leadAgentId)) fail('project_chat_participants_required', 409);
+        // With ownership enabled we need the availability of earlier owners,
+        // not just that of the requested worker, to determine queue order.
+        const runs = await readActivity(context, p.rules.honorTaskAssignments ? members : [agentId], () => requireHours(p));
+        const pool = workerPool(p, members, runs, other, caller);
+        if (!pool.workers.includes(agentId)) {
           // No assignment or wake was attempted. Retry the lead, not the send.
           if (p.dispatchNotice && p.dispatchNotice.busyAgent !== agentId) {
             p.dispatchNotice.busyAgent = agentId; await save(state);
           }
           fail('assignee_runtime_busy', 409);
         }
-        const room = await core.channel(p.rules.channelId);
-        if (!room.channel?.participantAgentIds?.includes(agentId) || !room.channel.participantAgentIds.includes(p.rules.leadAgentId)) fail('project_chat_participants_required', 409);
         let task;
         for (const id of p.queue) {
           const candidate = ownTask(p, await core.task(id));
           if (other.cards.has(id)) continue;
           if (!eligible(p,candidate)) continue;
+          const blocked = pool.block(candidate);
+          if (blocked) {
+            if (input.taskId === id) fail(blocked.reason, 409, blocked);
+            continue;
+          }
           if ((await unfinishedPrerequisites(p, core, candidate)).length) continue;
           validateAnswers(answerRules(cardRules(state,p,candidate,now()), candidate), readAnswers(state,p,candidate), 'queue');
           task = candidate; break;
         }
         if (!task) fail('no_eligible_queued_task', 409);
         if (input.taskId && input.taskId !== task.id) fail('queue_changed',409);
+        const owner = pool.owner(task);
+        if (owner !== null && owner !== agentId) fail('task_owner_required', 409, { taskId: task.id, assignedAgentId: owner });
         requireHours(p);
         const decision = p.decisions?.[task.id];
-        const active = { id: randomUUID(), projectId:task.projectId, taskId: task.id, agentId, at: stamp(), phase: 'reserved', channelId: p.rules.channelId, mode: p.rules.mode, rationale, activity: { runs: activity.runs.filter(r => inRoom(r, p.rules.channelId)) } };
-        if (decision?.resumeActive) { active.resumedFrom = decision.resumeActive.id; decision.resumeActive = null; }
+        const active = { id: randomUUID(), projectId:task.projectId, taskId: task.id, agentId, at: stamp(), phase: 'reserved', channelId: p.rules.channelId, mode: p.rules.mode, rationale, activity: { runs: runs.filter(r => r.agentId === agentId && inRoom(r, p.rules.channelId)) } };
+        const parked = decision?.resumeActive;
+        if (parked) { active.resumedFrom = parked.id; decision.resumeActive = null; }
         setOrders(p, [...orders(p),active]); delete p.dispatchNotice; await save(state); // Durable admission before any Core side effect.
-        const assigned = await core.patch(task, { assignedAgentId: agentId, status: 'in_progress' });
+        // Core compares the complete snapshot inside its board transaction.
+        // Never write the owner field for an already assigned, protected card.
+        let assigned;
+        try {
+          assigned = await core.patch(task, { ...(owner === null ? { assignedAgentId: agentId } : {}), status: 'in_progress' });
+        } catch (error) {
+          // An explicit compare failure proves nothing was written. Transport
+          // errors remain ambiguous and must retain their reservation.
+          if (error.details?.coreError === 'task_snapshot_conflict') {
+            release(p, active);
+            if (parked) decision.resumeActive = parked;
+            await save(state);
+          }
+          throw error;
+        }
         ownTask(p, assigned);
         if (assigned.id !== task.id || assigned.projectId !== task.projectId || assigned.status !== 'in_progress' || assigned.assignedAgentId !== agentId) fail('assignment_not_confirmed', 409);
-        syncPin(p, assigned);
         if (agentId === caller.agentId) {
           // The live caller is the assignee. Core forbids group self-wakes.
           inlineBinding = binding(p, task);
@@ -423,6 +432,16 @@ export function createService(context, { now = () => new Date() } = {}) {
           const answers = readAnswers(state,p,task);
           const details = questionsFor(cardRules(state,p,task,now()), task).map(q => ({question:q.label,answer:answers[q.id] ?? null}));
           const message = `@${agentId} Work order ${active.id}: ${task.title}\nCard: ${taskLink(task.id)}\nProject: ${task.projectId}${combined(p) ? `\nPM queue: @all. Use projectId @all for pm_project calls. Read projects_read for ${task.projectId} for native project paths and requirements.` : ''}\nCard data: ${JSON.stringify({description:task.description,details,decision:decision?.answer ? {answered:true,reference:decision.id} : null})}\nAuthority: ${p.rules.mode}\n${p.rules.mode === 'delegated' ? `Delegated scope: ${p.rules.scope}` : 'Execute approved queued work; operator decisions remain with the operator.'}\nLead: @${p.rules.leadAgentId}${decision?.answer ? `\nLead direction for answered decision: ${rationale}` : ''}\nUse pm_project signal ack and signal wait for registered waits. Optional handoff notes can be saved with pm_project review. If a decision is needed, stop work on this card. A decision_needed signal notifies the lead through PM during working hours. On resumption use the lead’s scoped direction, not a new grant.\n${communication}`;
+          if (p.rules.honorTaskAssignments) {
+            // The operator can edit the board during the durable checkpoints.
+            const current = ownTask(p, await core.task(task.id));
+            if (current.id !== task.id || current.assignedAgentId !== agentId || current.status !== 'in_progress' || current.archived) {
+              release(p, active);
+              if (parked) decision.resumeActive = parked;
+              await save(state);
+              fail('active_task_changed', 409);
+            }
+          }
           active.receipt = await core.wake(p.rules.channelId, agentId, message, {...binding(p,task), ...engineerWake(p.rules)});
         }
         active.phase = 'sent'; event(p, 'work_order', { activeId: active.id, taskId: task.id, agentId, receipt: active.receipt });
@@ -432,7 +451,7 @@ export function createService(context, { now = () => new Date() } = {}) {
         const approval = p.approvals[`withdraw:${input.taskId}`];
         if (!approval || approval.activeId !== active.id) fail('operator_withdrawal_approval_required', 403);
         const task = ownTask(p, await core.task(input.taskId));
-        // Retain board workflow state and pin. The operator deliberately releases the slot.
+        // Retain board workflow state. The operator deliberately releases the slot.
         event(p, 'withdrawn', { taskId: task.id, activeId: active.id, approval });
         p.queue = p.queue.filter(id => id !== task.id); release(p, active); delete p.approvals[`withdraw:${task.id}`];
       } else if (op === 'review') {
@@ -453,7 +472,6 @@ export function createService(context, { now = () => new Date() } = {}) {
         const task = ownTask(p, await core.task(input.taskId)); participant(p, caller, task);
         const closed = ownTask(p, await core.patch(task, { status: 'done' }));
         if (closed.status !== 'done') fail('closure_not_confirmed', 409);
-        delete p.pins[task.id];
         event(p, 'closed', { taskId: task.id, agentId: caller.agentId });
         await reconcile(p, core, null, caller.agentId);
       } else if (op === 'signal') {
@@ -545,42 +563,6 @@ export function createService(context, { now = () => new Date() } = {}) {
       }
     });
   }
-  // Only Core supplies execution scope. An assignment or ambient checkout is
-  // not evidence that this turn belongs to a task.
-  async function shared({ agentId, taskScope }, options = {}) {
-    const { taskId, projectId } = taskScope ?? {};
-    const none = { context: [] };
-    if (![agentId, taskId, projectId].every(id => typeof id === 'string' && id.trim())) return none;
-    return serial(async () => {
-      const state = await read();
-      const active = p => inHours(p.rules, now());
-      const projects = Object.values(state.projects).filter(p => includesProject(p, projectId) && active(p));
-      const board = pinBoard(context);
-      if (!projects.length || !board.available) return none;
-      const task = await board.task(projectId, taskId, options);
-      const legacy = [];
-      let changed = false;
-      for (const p of projects) {
-        if (!active(p) || !Object.hasOwn(p.pins, taskId)) continue;
-        const pin = p.pins[taskId];
-        if ((pin.projectId ?? p.rules.projectId) !== projectId) continue;
-        const before = structuredClone(pin);
-        if (!task) delete p.pins[taskId];
-        else { ownTask(p, task); syncPin(p, task); }
-        if (!isDeepStrictEqual(before, p.pins[taskId])) changed = true;
-        if (p.pins[taskId]?.enabled) legacy.push(p);
-      }
-      if (changed) await save(state);
-      if (!task || task.assignedAgentId !== agentId || !pinActive(task)) return none;
-      const fields = task.metadata?.burrowPm;
-      if (fields && Object.hasOwn(fields, 'pin')) {
-        const pin = fields.pin;
-        if (!projects.some(active) || !pin || !['objective', 'criteria', 'limits'].every(k => typeof pin[k] === 'string' && pin[k].trim())) return none;
-        return { context: [{ name: 'pm-card-1', content: brief(task, pin) }] };
-      }
-      return { context: legacy.filter(active).map((p, index) => ({ name: `pm-task-${index + 1}`, content: brief(task, p.pins[taskId]) })) };
-    });
-  }
   // Called during dispatch as well as prompt assembly; never queue behind
   // the dispatch awaiting this response. Read committed settings only.
   async function projectActive({ projectId, bound, privateRecipient }) {
@@ -614,12 +596,6 @@ export function createService(context, { now = () => new Date() } = {}) {
           decision.resumeActive = null;
           released.add(taskId);
         }
-        for (const pin of Object.values(p.pins)) {
-          if (pin.agentId !== agentId) continue;
-          pin.agentId = null;
-          pin.enabled = false;
-          dirty = true;
-        }
         if (p.snapshot?.tasks?.some(t => t.assignedAgentId === agentId)) {
           p.snapshot = null;
           dirty = true;
@@ -646,12 +622,11 @@ export function createService(context, { now = () => new Date() } = {}) {
       return { ok: true };
     });
   }
-  return { read, live, manage, operator, tool, catchUp, shared, projectActive, agentDeleted };
+  return { read, live, manage, operator, tool, catchUp, projectActive, agentDeleted };
 }
 export const integrationGaps = [
   'Board writes and work orders require a live lead or worker tool invocation. The scheduler only notifies the lead.',
   'Core prerequisiteTaskId is enforced by PM dispatch: only a Done prerequisite permits admission. Native database migration and deployed board behavior require separate installation verification.',
-  'Pins are reread from Core at shared-context resolution, so external owner/status changes and deletions land without a lead sync. Only a trusted task scope in active hours triggers a single-card read for metadata and legacy pins. A failed read never supplies stale pin content. Already captured turns keep their snapshot: an executing turn is not invalidated, and a read cannot be atomic with a later concurrent board edit.',
   'The regular group bridge returns native durable delivery receipts but has no caller-selected replay key. Ambiguous dispatch keeps that card and worker reserved until operator-approved reconciliation; handoff wake retries may duplicate.',
   'PM writes require the expected task snapshot. External writes bypass PM gates; a conflict requires fresh review, not automatic replay.',
   'Regular group-chat send supports explicit targets and optional noWake. PM work orders for other agents and handoffs request a wake and require actual run receipts.',

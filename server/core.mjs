@@ -1,26 +1,4 @@
 import { coreTask, fail, object } from './domain.mjs';
-// readPinTask omits metadata. Use one regular card read for both pin sources
-// so an explicit metadata unpin cannot be lost to a second, older snapshot.
-export function pinBoard(context) {
-  const available = typeof context.taskBoard?.read === 'function';
-  return {
-    available,
-    async task(projectId, taskId, options) {
-      if (!available) fail('pin_refresh_unavailable', 503);
-      let result;
-      try { result = await context.taskBoard.read({ taskId }, options); }
-      catch (error) {
-        fail('pin_read_failed', 502, { taskId, coreError: error?.message ?? null });
-      }
-      if (!object(result) || !(result.task === null || object(result.task))) fail('pin_read_invalid', 502, { taskId });
-      const { task } = result;
-      if (task && (task.id !== taskId || task.projectId !== projectId || typeof task.title !== 'string' || typeof task.status !== 'string')) {
-        fail('pin_read_invalid', 502, { taskId });
-      }
-      return task;
-    },
-  };
-}
 export function coreAdapter(context, caller = {}, check = () => {}) {
   const options = { signal: caller.signal };
   async function call(service, method, input) {

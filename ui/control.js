@@ -297,6 +297,8 @@ export function mountControl({ root, api, taskBoard }) {
     const blocked = order.filter(
       (id) => !activeIds.has(id) && waitingOn(tasks.get(id)),
     );
+    const honor = p.rules.honorTaskAssignments === true;
+    const owner = (task) => task.assignedAgentId ? `Assigned to @${task.assignedAgentId}` : 'Unassigned';
     const next = p.queue.find(
       (id) => !activeIds.has(id) && runnable(tasks.get(id)),
     );
@@ -357,6 +359,7 @@ export function mountControl({ root, api, taskBoard }) {
             p.rules.leadAgentId ??
             'Not assigned',
         ],
+        ['Task assignments', honor ? 'Honor assignments' : 'Lead chooses'],
         [
           'Working hours',
           p.rules.hours
@@ -414,6 +417,7 @@ export function mountControl({ root, api, taskBoard }) {
             'div',
             { class: 'pm-stack' },
             linkFor(id),
+            honor && task ? el('small', { text: owner(task) }) : null,
             el('small', {
               class: 'pm-muted',
               text: active
@@ -565,8 +569,8 @@ export function mountControl({ root, api, taskBoard }) {
           : null,
       ].filter(Boolean),
     );
-    const lane = (name, body) =>
-      el('div', { class: 'pm-signal' }, el('strong', { text: name }), body);
+    const lane = (name, ...body) =>
+      el('div', { class: 'pm-signal' }, el('strong', { text: name }), ...body);
     function withdrawal({ id, taskId }) {
       const approval = p.approvals?.[`withdraw:${taskId}`];
       if (id && approval?.activeId === id)
@@ -609,8 +613,9 @@ export function mountControl({ root, api, taskBoard }) {
           : 'Nothing active',
       ),
       lane(
-        'Next',
-        next ? el('p', {}, linkFor(next)) : 'No ready approved cards',
+        honor ? 'Next candidate' : 'Next',
+        next ? el('p', {}, linkFor(next), honor ? ` · ${owner(tasks.get(next))}` : '') : 'No ready approved cards',
+        honor ? el('small', { class: 'pm-muted', text: 'The lead checks worker availability. Busy owners keep their cards while other independent work proceeds.' }) : null,
       ),
       lane(
         'Blocked',

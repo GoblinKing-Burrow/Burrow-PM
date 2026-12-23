@@ -1,7 +1,7 @@
-import { inRoom, roomBusy } from './activity.mjs';
+import { inRoom, roomBusy, readActivity } from './activity.mjs';
 import { orders, orderFor, reserved, unqueued } from './orders.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { inHours, validateAnswers, taskLink, answerRules, communication } from './domain.mjs';
+import { fail, inHours, validateAnswers, taskLink, answerRules, communication } from './domain.mjs';
 import { isDecisionOpen } from './decisions.mjs';
 
 export const answersFor = (p, task) =>
@@ -10,6 +10,24 @@ export const native = (a) =>
   a?.enabled === true &&
   !a.modAgent &&
   (!a.identity || a.identity.type === 'agent');
+// Keep candidate selection independent of the lead's requested worker. A
+// different free worker is not a reason to jump a ready owner's queue slot.
+export function workerPool(p, members, activity, elsewhere, caller) {
+  const room = new Set(members);
+  const pool = new Set(p.rules.agentIds ?? members);
+  const available = new Set(members.filter(id => pool.has(id) &&
+    !reserved(p, id) && !elsewhere.workers.has(id) &&
+    !roomBusy(activity, id, p.rules.channelId, caller)));
+  const owner = task => p.rules.honorTaskAssignments ? task.assignedAgentId ?? null : null;
+  function block(task) {
+    const agentId = owner(task);
+    if (agentId === null || available.has(agentId)) return null;
+    const reason = !room.has(agentId) ? 'owner_unavailable'
+      : !pool.has(agentId) ? 'owner_out_of_pool' : 'owner_busy';
+    return { type: 'assignment', reason, taskId: task.id, agentId, link: taskLink(task.id) };
+  }
+  return { workers: [...available], owner, block };
+}
 export function eligible(p, task) {
   const decision = p.decisions?.[task.id];
   if (task.archived || orderFor(p, task.id) || isDecisionOpen(decision))
@@ -33,15 +51,11 @@ export function snapshot(p, tasks, now) {
   p.inHours = inHours(p.rules, now);
   p.paused = p.paused !== false;
   p.decisions ??= {};
-  // Global snapshots do not shadow native metadata or legacy project pins.
+  // Global snapshots do not shadow native metadata.
   if (p.rules.projectId === '@all') return;
   for (const t of tasks) {
     const fields = t.metadata?.burrowPm;
     if (fields?.answers) p.answers[t.id] = fields.answers;
-    if (fields && Object.hasOwn(fields, 'pin')) {
-      if (fields.pin) p.pins[t.id] = fields.pin;
-      else delete p.pins[t.id];
-    }
   }
 }
 const hash = (data) =>
@@ -137,6 +151,7 @@ export async function nudge({
     if (!turn?.id) throw Error('lead_turn_receipt_missing');
     intent.turnId = turn.id;
     if (intent.stopId) p.stopCheckpoint = intent.stopId;
+    if (intent.ownerIssues) p.ownerCheckpoint = intent.ownerIssues;
     if (intent.inventory) p.inventoryCheckpoint = intent.inventory;
     for (const check of intent.checks ?? (intent.handoff ? [intent.handoff] : [])) {
       const a = orderFor(p, check.taskId);
@@ -205,12 +220,9 @@ export async function nudge({
     .map((a) => a.id)
     .filter((id) => room?.participantAgentIds.includes(id));
   if (!members.includes(agentId)) return;
-  const activity = [];
-  for (let i = 0; i < members.length; i += 100) {
-    if (!open()) return;
-    const { runs } = await context.agents.runs.activity({agentIds: members.slice(i,i+100)});
-    activity.push(...runs);
-  }
+  const activity = await readActivity(context, members, () => {
+    if (!open()) fail('outside_working_hours', 409);
+  });
   if (!open()) return;
   // An ambiguous lead submission is idempotent. Do not overwrite its intent
   // with another worker's stop, or replay the non-idempotent work order.
@@ -225,15 +237,8 @@ export async function nudge({
     await save();
     return submit(p.leadTurn);
   }
-  const workers = members
-    .filter(
-      (id) =>
-        (!p.rules.agentIds || p.rules.agentIds.includes(id)) &&
-        !roomBusy(activity, id, channelId) &&
-        !reserved(p, id) &&
-        !elsewhere.workers.has(id),
-    )
-    .sort();
+  const pool = workerPool(p, members, activity, elsewhere);
+  const workers = pool.workers.sort();
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const ready = (t) =>
     t &&
@@ -247,6 +252,14 @@ export async function nudge({
     const check = handoffCheck(p, a, completions);
     if (check && check.cursor !== a.checkedCursor)
       checks.push({ taskId: a.taskId, id: a.id, cursor: check.cursor, reason: check.reason });
+  }
+  const candidates = working ? p.queue.map(id => byId.get(id))
+    .filter(t => ready(t) && !elsewhere.cards.has(t.id) && eligible(p, t)) : [];
+  const issues = candidates.map(pool.block).filter(b => b && b.reason !== 'owner_busy');
+  const ownerIssues = issues.length ? hash(issues) : null;
+  if (working && !ownerIssues && p.ownerCheckpoint) {
+    delete p.ownerCheckpoint;
+    await save();
   }
   let reason, target, signal, instruction;
   if (stop) {
@@ -268,9 +281,7 @@ export async function nudge({
       instruction = 'Reconcile the existing orders; no automatic reassignment.';
     }
     if (!reason && workers.length) {
-      target = p.queue
-        .map((id) => byId.get(id))
-        .find((t) => ready(t) && !elsewhere.cards.has(t.id) && eligible(p, t));
+      target = candidates.find(t => !pool.block(t));
       if (target) {
         validateAnswers(
           answerRules(rulesFor(target), target),
@@ -281,12 +292,19 @@ export async function nudge({
         signal = [
           target.id,
           target.updatedAt,
+          pool.owner(target),
+          ownerIssues,
           p.decisions?.[target.id]?.id,
           p.admission,
         ];
         instruction =
-          'Check In Progress cards for existing work and holds before resuming. If eligible use dispatch with taskId, available agentId and rationale. You can dispatch yourself if eligible and continue in this turn without waking yourself. You can choose a different worker for answered decisions. Share only necessary directions, not private answers. Coordinate independent approved cards in parallel.';
+          'Check In Progress cards for existing work and holds before resuming. If eligible use dispatch with taskId, available agentId and rationale. You can dispatch yourself if eligible and continue in this turn without waking yourself. Share only necessary directions, not private answers. Coordinate independent approved cards in parallel.';
       }
+    }
+    if (!reason && ownerIssues && ownerIssues !== p.ownerCheckpoint) {
+      reason = 'assignment_blocked';
+      signal = ownerIssues;
+      instruction = 'Check assignment blocks in report. Do not dispatch blocked cards or change their ownership.';
     }
     if (!reason && inventoryChanged) {
       reason = 'unfinished';
@@ -319,6 +337,11 @@ export async function nudge({
     return;
   if (reason === 'recommend') checks.length = 0;
   if (checks.length) instruction += ' Check each handoffChecks entry against report, current card, actual delivery, decisions and continuations. Later room activity may be unrelated. Preserve live holds. For resolved holds record next_step or review as appropriate. Resume unfinished inline work within scope or coordinate its next step. Do not replay dispatch or duplicate work.';
+  const requiredAgentId = reason === 'dispatch' ? pool.owner(target) : null;
+  instruction += p.rules.honorTaskAssignments
+    ? ' Honor Task Assignments is on. Dispatch assigned cards only to their current owner, including resumptions. Unassigned cards are open. Leave blocked cards assigned and continue independent work.'
+    : ' Honor Task Assignments is off. You may choose a different eligible worker even for answered decisions.';
+  if (issues.length) instruction += ' See report.blocked for unavailable or out-of-pool owners.';
   const details = {
     handoffChecks: checks.length ? checks.map(({taskId, reason}) => ({taskId, reason})) : undefined,
     projectId,
@@ -327,7 +350,8 @@ export async function nudge({
     taskId: target?.id,
     sourceProjectId: target?.projectId,
     requestedOrder: recommendation?.taskIds,
-    availableWorkers: workers,
+    availableWorkers: requiredAgentId === null ? workers : [requiredAgentId],
+    assignmentIssues: issues.length || undefined,
     stop: stop?.type,
     unqueuedInProgress: inventoryChanged ? missing.length : undefined,
   };
@@ -343,6 +367,7 @@ export async function nudge({
     message,
     stopId: stop?.id,
     checks,
+    ownerIssues,
     inventory: inventoryChanged ? inventory : undefined,
     idempotencyKey: randomUUID(),
   };

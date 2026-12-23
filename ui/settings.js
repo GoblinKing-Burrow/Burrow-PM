@@ -440,6 +440,7 @@ export function mountSettings({
         room.participantAgentIds.includes(lead.value),
       );
     const channel = catalogChoice('Project room', rooms(), rules?.channelId);
+    const honorAssignments = check(rules?.honorTaskAssignments === true);
     const customWorkers = check(Array.isArray(rules?.agentIds));
     const workers = checklist([], rules?.agentIds ?? [], 'Eligible workers');
     const roomMembers = () =>
@@ -613,6 +614,8 @@ export function mountSettings({
             channel.node,
             checkbox('Limit dispatch to selected room members', customWorkers),
             workers.list,
+            checkbox('Honor Task Assignments', honorAssignments),
+            hint('On: only the assigned worker can take or resume a card. Off: the lead chooses. Unassigned cards are open to any eligible worker either way.'),
             mode.node,
             hint('Both modes dispatch approved work. Only delegated leads can make decisions within your scope.'),
             delegated,
@@ -671,6 +674,7 @@ export function mountSettings({
       projectId,
       ...(combined ? { projectIds: [...projects.keys()] } : {}),
       leadAgentId: lead.value,
+      honorTaskAssignments: honorAssignments.checked,
       ...leadership.read(),
       ...readWorker(),
       channelId: channel.value,
@@ -724,7 +728,7 @@ export function mountSettings({
         const accepted = await confirm({
           title: `Reset PM for ${name}?`,
           message: [
-            'Remove this queue, PM settings and delegation. Board projects, cards, history, project skills and shared templates stay intact. PM archives active orders, decision holds, pins and history without resuming them. Saved card answers remain available. This does not stop running agents or cancel operator decisions.',
+            'Remove this queue, PM settings and delegation. Board projects, cards, history, project skills and shared templates stay intact. PM archives active orders, decision holds and history without resuming them. Saved card answers remain available. This does not stop running agents or cancel operator decisions.',
             combined
               ? 'Individual PM configurations stay intact.'
               : 'The separate All Projects queue is not reset.',

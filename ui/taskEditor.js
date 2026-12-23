@@ -1,18 +1,11 @@
 import {
   area,
-  check,
   client,
   catalogChoice,
   el,
   label,
   styles,
 } from './common.js';
-
-const fields = [
-  ['objective', 'Objective'],
-  ['criteria', 'Completion criteria'],
-  ['limits', 'Scope limits'],
-];
 
 function evidenceHref(value) {
   if (typeof value !== 'string' || !/^(https?:\/\/|\/api\/)/i.test(value))
@@ -102,12 +95,6 @@ export function mountTaskEditor({ root, api, projectId, task }) {
     const answers = task
       ? (metadata.answers ?? project.answers?.[task.id] ?? {})
       : {};
-    const pin = task
-      ? Object.hasOwn(metadata, 'pin')
-        ? metadata.pin
-        : project.pins?.[task.id]
-      : null;
-    const groups = [];
     const templates = new Map(
       Object.values(state.templates ?? {}).map((template) => [
         template.id,
@@ -196,7 +183,7 @@ export function mountTaskEditor({ root, api, projectId, task }) {
     picker.node.addEventListener('change', drawQuestions);
     drawQuestions();
     if (templates.size || saved || legacy.length)
-      groups.push(
+      surface.append(
         el(
           'fieldset',
           { class: 'pm-stack' },
@@ -205,37 +192,7 @@ export function mountTaskEditor({ root, api, projectId, task }) {
           questionFields,
         ),
       );
-    const toggle = check(Boolean(pin));
-    const values = fields.map(([key, title]) => [
-      key,
-      title,
-      area(pin?.[key], 2),
-    ]);
-    const pinFields = el(
-      'div',
-      { class: 'pm-stack' },
-      ...values.map(([, title, control]) => label(title, control)),
-    );
-    const syncPin = () => {
-      pinFields.hidden = !toggle.checked;
-      for (const [, , control] of values) {
-        control.disabled = !toggle.checked;
-        control.required = toggle.checked;
-      }
-    };
-    toggle.addEventListener('change', syncPin);
-    syncPin();
-    if (!terminal)
-      groups.push(
-        el(
-          'fieldset',
-          { class: 'pm-stack' },
-          el('legend', { text: 'Pinned brief' }),
-          el('label', { class: 'pm-actions' }, toggle, 'Pin objective'),
-          pinFields,
-        ),
-      );
-    surface.append(...groups);
+    else if (!proof) surface.remove();
     collect = () => {
       if (terminal) return null;
       const missing = questions.filter(
@@ -275,22 +232,6 @@ export function mountTaskEditor({ root, api, projectId, task }) {
           ),
         };
       }
-      if (!terminal && toggle.checked) {
-        const missingField = values.find(
-          ([, , control]) => !control.value.trim(),
-        );
-        if (missingField) {
-          missingField[2].focus();
-          throw new Error(
-            `Enter ${missingField[1].toLowerCase()} for the pinned brief.`,
-          );
-        }
-        const next = Object.fromEntries(
-          values.map(([key, , control]) => [key, control.value.trim()]),
-        );
-        if (!pin || fields.some(([key]) => next[key] !== pin[key]))
-          patch.pin = next;
-      } else if (!terminal && pin) patch.pin = null;
       return Object.keys(patch).length ? { burrowPm: patch } : null;
     };
   });

@@ -26,7 +26,9 @@ function skillAssignments(rows = []) {
 }
 export function config(input) {
   if (!object(input)) fail('project_invalid');
+  if (input.honorTaskAssignments !== undefined && typeof input.honorTaskAssignments !== 'boolean') fail('honor_task_assignments_invalid');
   const result = {
+    honorTaskAssignments: input.honorTaskAssignments ?? false,
     projectId: text(input.projectId, 'project_id', 200),
     ...(input.name === undefined || input.name === '' ? {} : { name: text(input.name, 'name', 240) }),
     ...(input.agentIds === undefined ? {} : { agentIds: ids(input.agentIds) }),
@@ -92,9 +94,6 @@ export function validateAnswers(project, answers, action) {
 }
 export const communication = 'PM does not require separate room updates. Follow operator and project instructions for communication and reporting.';
 export const taskLink = id => `/?task=${encodeURIComponent(id)}`;
-export function brief(task, pin) {
-  return `Task ${task.id}: ${task.title}\n${taskLink(task.id)}\nObjective: ${pin.objective}\nCompletion criteria: ${pin.criteria}\nScope limits: ${pin.limits}\nThis brief preserves context; it does not wake you or authorize more work.`;
-}
 
 // Translate Core's native single prerequisite to the dispatch domain's references.
 // A present native field is authoritative, including null (dependency cleared).
