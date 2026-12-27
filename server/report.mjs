@@ -152,6 +152,7 @@ export function toolResult(input, result) {
       prerequisiteTaskId,
     }));
   const fields = {
+    leadBrief: r.leadBrief,
     queue: r.queue,
     activeOrders: r.activeOrders.map(order),
     eligibleAgents: r.eligibleAgents,

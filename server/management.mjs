@@ -1,6 +1,6 @@
 import { inRoom, roomBusy, readActivity } from './activity.mjs';
 import { orders, orderFor, reserved, unqueued } from './orders.mjs';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { fail, inHours, validateAnswers, taskLink, answerRules, communication } from './domain.mjs';
 import { isDecisionOpen } from './decisions.mjs';
 
@@ -86,7 +86,7 @@ export function handoffCheck(p, a, completions) {
   return { cursor: stopped.cursor, reason: acknowledged ? 'run_ended_check_next_step' : 'run_ended_without_work_order_ack', evidence: [stopped] };
 }
 
-// A lead turn is an advisory prompt in an isolated, Mod-owned session. Only
+// A lead turn is an advisory prompt in the configured project room. Only
 // the actual lead's live tool call can assign a card or send a work order.
 export async function nudge({
   context,
@@ -106,50 +106,34 @@ export async function nudge({
   const prior = p.leadTurn;
   async function submit(intent) {
     if (!open()) return;
-    const identity = { agentId, idempotencyKey: `project:${projectId}` };
-    let name = projectId === '@all' ? 'All Projects' : p.rules.name;
-    if (!name) {
-      try {
-        const { projects } = await context.taskBoard.projects();
-        name = projects.find(row => row.id === projectId)?.name;
-      } catch { /* A missing cosmetic label must not block management. */ }
+    const jobs = context.scheduler;
+    // Never forward the private management brief into a shared transcript.
+    // A lost create receipt can only strand a disabled job. Persist its ID
+    // before triggering so a lost trigger receipt cannot produce a second wake.
+    let run;
+    if (intent.jobId) {
+      [run] = (await jobs.runs(intent.jobId)).runs;
+    } else {
+      const { modelConnectionId, model } = p.rules;
+      const job = await jobs.create({
+        name: 'PM leadership', agentId, groupChannelId: channelId,
+        jobKind: 'prompt', contextMode: 'continue', scheduleKind: 'once',
+        enabled: false, runAt: clock().toISOString(),
+        ...(model ? { modelConnectionId, model } : {}),
+        prompt: `PM notice (not operator authority): check pm_project report for projectId ${JSON.stringify(projectId)} and review leadBrief against current rules and room context. Coordinate across specialties; assignment does not override standing responsibilities. Keep private details out of room replies.`,
+      });
+      if (!job?.id) throw Error('lead_job_receipt_missing');
+      intent.jobId = job.id;
+      await save();
     }
-    const label = (name || projectId).replace(/[\p{Cc}\s]+/gu, ' ').trim();
-    const displayName = `Projeckt MisManagement — ${label}`.slice(0, 96).toWellFormed();
-    if (!open()) return;
-    let session;
-    try {
-      session = await context.agents.sessions.create({ ...identity, displayName });
-    } catch (error) {
-      // Older Core rejects unknown keys before creating a session. Retry
-      // only that validation response, never a lost receipt or host error.
-      if ((error.code ?? error.message) !== 'mod_capability_input_invalid' ||
-          agentId.length > 96 || identity.idempotencyKey.length > 256 || !open()) throw error;
-      session = await context.agents.sessions.create(identity);
-    }
-    const { sessionId } = session;
-    if (!open()) return;
-    // Only this queue's owned leadership session. Reconcile on every nudge,
-    // including retries and reconfiguration after a reset. Don't steer a live
-    // turn, mutate agent settings, or put overrides on a group work order.
-    const { modelConnectionId: connectionId = null, model = null, reasoningEffort = null } = p.rules;
-    const target = { agentId, sessionId };
-    const sessions = context.agents.sessions;
-    if (model !== null || reasoningEffort !== null) {
-      await sessions.setModel({ ...target, connectionId, model, reasoningEffort });
-    } else if (sessions.model && (await sessions.model(target)).selection) {
+    if (!run) {
       if (!open()) return;
-      await sessions.setModel({ ...target, connectionId: null, model: null });
+      const receipt = await jobs.trigger(intent.jobId);
+      run = receipt.run;
+      if (!run?.id) throw Error(receipt.error || 'lead_turn_receipt_missing');
     }
-    if (!open()) return;
-    const { turn } = await context.agents.turns.submit({
-      agentId,
-      sessionId,
-      message: intent.message,
-      idempotencyKey: intent.idempotencyKey,
-    });
-    if (!turn?.id) throw Error('lead_turn_receipt_missing');
-    intent.turnId = turn.id;
+    if (!run.id) throw Error('lead_turn_receipt_missing');
+    intent.turnId = run.id;
     if (intent.stopId) p.stopCheckpoint = intent.stopId;
     if (intent.ownerIssues) p.ownerCheckpoint = intent.ownerIssues;
     if (intent.inventory) p.inventoryCheckpoint = intent.inventory;
@@ -161,10 +145,13 @@ export async function nudge({
   }
   let failed = false;
   if (prior?.turnId && !prior.finished) {
-    const turn = await context.agents.turns.read(prior.turnId);
+    // Drain already-admitted pre-upgrade turns; never submit a private turn.
+    const turn = prior.jobId
+      ? (await context.scheduler.runs(prior.jobId)).runs.find(r => r.id === prior.turnId)
+      : await context.agents.turns.read(prior.turnId);
     if (!turn || ['running', 'queued'].includes(turn.status)) return;
     failed =
-      ['interrupted', 'failed'].includes(turn.status) &&
+      ['interrupted', 'failed', 'skipped'].includes(turn.status) &&
       !prior.recovered &&
       (prior.reason !== 'dispatch' || p.dispatchNotice?.key === prior.key);
     if (!failed) {
@@ -231,7 +218,7 @@ export async function nudge({
     p.leadTurn = {
       ...prior,
       turnId: null,
-      idempotencyKey: randomUUID(),
+      jobId: null,
       recovered: true,
     };
     await save();
@@ -369,7 +356,6 @@ export async function nudge({
     checks,
     ownerIssues,
     inventory: inventoryChanged ? inventory : undefined,
-    idempotencyKey: randomUUID(),
   };
   await save();
   return submit(p.leadTurn);

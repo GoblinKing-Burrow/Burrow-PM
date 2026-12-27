@@ -345,7 +345,7 @@ export function createService(context, { now = () => new Date() } = {}) {
         const observed = p.snapshot.tasks;
         if (combined(p)) delete p.snapshot;
         await save(state);
-        return { ok: true, observedAt: stamp(), rules:p.rules, paused:p.paused !== false, inHours:inHours(p.rules,now()), requestedOrder:p.requestedOrder,
+        return { ok: true, observedAt: stamp(), leadBrief:p.leadTurn?.finished ? undefined : p.leadTurn?.message, rules:p.rules, paused:p.paused !== false, inHours:inHours(p.rules,now()), requestedOrder:p.requestedOrder,
           queue:p.queue, draft:p.draft, activeOrders:orders(p), unqueuedInProgress:unqueued(p,tasks).filter(t=>!other.cards.has(t.id)).map(t=>t.id), dispatchNotice:p.dispatchNotice, decisions:p.decisions, pending:openDecisions(p), eligibleAgents:pool.workers, landed: observed.filter(t => t.status === 'done'), active: p.active, tasks: observed, concerns, evidence, runtimeActivity: activity, room, blocked: [...dependencyBlocks, ...assignmentBlocks, ...currentSignals.filter(e => ['blocker', 'wait'].includes(e.type))], stalled: currentSignals.filter(e => e.type === 'stall_declared' && !dependencyBlocks.some(block => block.taskId === e.taskId)), needsOperatorDecision: currentSignals.filter(e => e.type === 'decision_needed'), approvedDecisions: Object.entries(p.approvals), runtimeEvidenceCheckpoint: { cursor: state.cursor, at: state.runtimeEvidenceAt }, gaps: integrationGaps };
       }
       if (op === 'recommend') {

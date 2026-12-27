@@ -121,11 +121,13 @@ async function modelSettings(context, input, prior, role) {
   const reasoningEffort = input.reasoningEffort === undefined ? prior.reasoningEffort ?? null : input.reasoningEffort;
   if (replace && (input.modelConnectionId === undefined || input.model === undefined)) fail('model_pair_required');
   if ((modelConnectionId === null) !== (model === null)) fail('model_pair_required');
-  if (model !== null || reasoningEffort !== null) {
+  // A saved legacy leadership effort is dormant, not a constraint on a new model.
+  const validateEffort = role !== 'leadership' || reasoningEffort !== prior.reasoningEffort;
+  if (model !== null || (validateEffort && reasoningEffort !== null)) {
     const catalog = await leadershipModels(context);
     const choices = model === null ? catalog : catalog.filter(row => row.connectionId === modelConnectionId && row.model === model);
     if (!choices.length) fail(`${role}_model_unavailable`);
-    if (reasoningEffort !== null && reasoningEffort !== 'off' && !choices.some(row => row.reasoningEfforts.includes(reasoningEffort))) {
+    if (validateEffort && reasoningEffort !== null && reasoningEffort !== 'off' && !choices.some(row => row.reasoningEfforts.includes(reasoningEffort))) {
       fail(`${role}_effort_unavailable`);
     }
   }

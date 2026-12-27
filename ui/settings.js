@@ -40,7 +40,7 @@ const fingerprint = (value) => JSON.stringify(value);
 const idList = (value) =>
   Array.isArray(value) && value.every((id) => typeof id === 'string');
 
-function modelSettings(title, inheritLabel, models = [], rules) {
+function modelSettings(title, inheritLabel, models = [], rules, { runtimeEffort = false } = {}) {
   const option = (value, text) => el('option', { value, text });
   const providers = new Map();
   for (const row of models) {
@@ -88,8 +88,9 @@ function modelSettings(title, inheritLabel, models = [], rules) {
   showModels();
   restore(model, rules?.model);
 
-  const effort = el('select');
+  const effort = runtimeEffort ? null : el('select');
   function showEfforts(value) {
+    if (!effort) return;
     const offered = provider.value
       ? providers.get(provider.value)?.models.get(model.value)?.reasoningEfforts ?? []
       : models.flatMap((row) => row.reasoningEfforts);
@@ -102,20 +103,22 @@ function modelSettings(title, inheritLabel, models = [], rules) {
   showEfforts(rules?.reasoningEffort);
   provider.addEventListener('change', () => {
     showModels();
-    showEfforts(effort.value);
+    showEfforts(effort?.value);
   });
-  model.addEventListener('change', () => showEfforts(effort.value));
+  model.addEventListener('change', () => showEfforts(effort?.value));
   return {
     node: group(
       title,
       el('div', { class: 'pm-model-settings' },
-        label('Provider', provider), label('Model', model), label('Reasoning effort', effort)),
+        label('Provider', provider), label('Model', model),
+        effort ? label('Reasoning effort', effort) : el('div', { class: 'field' },
+          'Reasoning effort', el('span', { text: 'Inherited from runtime for scheduled group turns.' }))),
     ),
     read() {
       return {
         modelConnectionId: provider.value || null,
         model: model.value || null,
-        reasoningEffort: effort.value || null,
+        reasoningEffort: effort ? effort.value || null : rules?.reasoningEffort ?? null,
       };
     },
   };
@@ -429,7 +432,7 @@ export function mountSettings({
       options.agents,
       rules?.leadAgentId,
     );
-    const leadership = modelSettings('PM leadership', 'Inherit from lead', options.models, rules);
+    const leadership = modelSettings('PM leadership', 'Inherit from lead', options.models, rules, { runtimeEffort: true });
     const worker = modelSettings('Engineers', 'Inherit from engineer', options.models, {
       modelConnectionId: rules?.engineerModelConnectionId,
       model: rules?.engineerModel,
