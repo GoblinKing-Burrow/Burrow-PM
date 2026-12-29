@@ -183,12 +183,13 @@ export function renderReporting({
     const save = el('button', {
       type: 'submit',
       class: 'primary',
-      text: 'Save report',
+      text: 'Save changes',
     });
     const progress = el('span', { class: 'settings-status', role: 'status' });
     function discard() {
       if (active() && !busy) list();
     }
+    const revert = button('Discard', discard);
     const cancel = button('Back to reports', () => navigate(discard));
     const form = el(
       'form',
@@ -208,7 +209,7 @@ export function renderReporting({
         enabled,
         el('span', { text: 'Enable scheduled reports' }),
       ),
-      actions(save, cancel, progress),
+      actions(save, revert, cancel, progress),
     );
     form.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -239,8 +240,9 @@ export function renderReporting({
       form.inert = busy;
       form.setAttribute('aria-busy', String(busy));
       inventory.inert = busy;
+      revert.disabled = busy || !dirty;
       save.disabled = busy || !target || !dirty;
-      save.textContent = busy ? 'Saving…' : 'Save report';
+      save.textContent = busy ? 'Saving…' : 'Save changes';
       progress.textContent = busy
         ? 'Saving report…'
         : dirty

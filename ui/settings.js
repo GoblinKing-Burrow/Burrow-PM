@@ -594,7 +594,8 @@ export function mountSettings({
     managementFields.disabled = !skillItems;
     nativeFields.disabled = !nativeEnabled;
 
-    const save = submit('Save PM settings');
+    const save = submit('Save changes');
+    const revert = button('Discard', discard);
     // Core confirmation isn't exposed in PM state. Never infer it from age.
     const verify = rules ? button('Re-verify project rules', () => void saveEditor(true)) : null;
     const form = el('form', {
@@ -664,7 +665,7 @@ export function mountSettings({
       ),
     );
     // Reset stays available even when the project fields are read-only.
-    form.append(fields, el('div', { class: 'setting-actions' }, reset, verify, save));
+    form.append(fields, el('div', { class: 'setting-actions' }, reset, verify, revert, save));
     const readWorker = () => {
       const selection = worker.read();
       return {
@@ -712,6 +713,7 @@ export function mountSettings({
       indicate(edited);
       if (reset) reset.disabled = busy;
       channel.trigger.disabled = !lead.value;
+      revert.disabled = busy || !edited;
       save.disabled = busy || !available || !(needsConfiguration || edited);
       if (verify) verify.disabled = busy || !available || needsConfiguration || edited;
       setDraft({
@@ -760,7 +762,7 @@ export function mountSettings({
       }
     }
     async function saveEditor(reverify = false) {
-      if (busy || request.closed || !available) return false;
+      if (busy || request.closed || !available || !content.contains(form)) return false;
       const input = read();
       const nextSkills = changedSkills() ? nativeSkills.read() : null;
       const saveRules = changedRules() || reverify || (needsConfiguration && !nextSkills);
@@ -955,7 +957,8 @@ export function mountSettings({
     );
     const questionList = el('div', { class: 'pm-stack' });
     const questions = new Map();
-    const save = submit('Save template');
+    const save = submit('Save changes');
+    const revert = button('Discard', discardTemplate);
     const back = button('Back to shared templates', () =>
       show(() => {
         view = 'templates';
@@ -978,6 +981,7 @@ export function mountSettings({
           }).focus();
           publish();
         }),
+        revert,
         save,
       ),
     );
@@ -1024,23 +1028,25 @@ export function mountSettings({
     });
     const baseline = fingerprint(read());
     const dirty = () => !!duplicateId || fingerprint(read()) !== baseline;
+    function discardTemplate() {
+      if (busy || request.closed || !content.contains(form)) return;
+      if (duplicateId) view = 'templates';
+      discard();
+    }
     function publish() {
       indicate(dirty());
       fields.disabled = back.disabled = busy;
-      save.disabled = busy || (!!templateId && !dirty());
+      save.disabled = revert.disabled = busy || !dirty();
       setDraft({
         dirty: dirty(),
         busy,
         save: saveEditor,
-        discard: () => {
-          if (busy || request.closed) return;
-          if (duplicateId) view = 'templates';
-          discard();
-        },
+        discard: discardTemplate,
       });
     }
     async function saveEditor() {
-      if (busy || request.closed) return false;
+      if (busy || request.closed || !content.contains(form)) return false;
+      if (!dirty()) return true;
       const input = read();
       if (
         !form.reportValidity() ||

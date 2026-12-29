@@ -14,7 +14,7 @@ For the configured All Projects queue use `projectId: "@all"` for **all** PM cal
 
 ## Communication
 
-`signal` records progress and `report` exposes it to the lead. Structured stops such as `decision_needed` can prompt the lead in a separate PM session during working hours. `review` saves status and optional notes on the card; its `handoff` field is not a wake.
+`signal` records progress and `report` exposes it to the lead. From PM Public 2026.12.27, structured stops such as `decision_needed` can prompt the lead in the configured project room during working hours via a durable one-shot scheduled group turn. The notice asks the lead to inspect the live private report; it is not operator speech, permission, or a dispatch receipt. Do not copy private decision details into the room. The leadership effort inherits runtime for scheduled group turns; existing pre-upgrade private turns may finish, but new lead wakes do not use them. `review` saves status and optional notes on the card; its `handoff` field is not a wake.
 
 `dispatch` to another worker and the separate `handoff` operation send targeted project-room wakes. A confirmed wake needs no duplicate notification and does not prove work started. A final room reply alone does not wake anyone. PM does not require separate room updates. Follow operator and project instructions for communication and reporting.
 
