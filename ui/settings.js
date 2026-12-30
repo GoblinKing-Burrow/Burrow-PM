@@ -229,6 +229,7 @@ export function mountSettings({
   primary,
   api,
   confirm,
+  sharedActions,
   setDraft,
   navigate,
   projectSkills,
@@ -361,6 +362,7 @@ export function mountSettings({
           inventory,
           status,
           confirm,
+          sharedActions,
           setDraft,
           navigate,
         });
@@ -665,7 +667,7 @@ export function mountSettings({
       ),
     );
     // Reset stays available even when the project fields are read-only.
-    form.append(fields, el('div', { class: 'setting-actions' }, reset, verify, revert, save));
+    form.append(fields, el('div', { class: 'setting-actions' }, reset, verify, ...(sharedActions === true ? [] : [revert, save])));
     const readWorker = () => {
       const selection = worker.read();
       return {
@@ -866,7 +868,7 @@ export function mountSettings({
     }
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      void saveEditor();
+      if (sharedActions !== true) void saveEditor();
     });
     form.addEventListener('input', publish);
     form.addEventListener('change', publish);
@@ -981,8 +983,7 @@ export function mountSettings({
           }).focus();
           publish();
         }),
-        revert,
-        save,
+        ...(sharedActions === true ? [] : [revert, save]),
       ),
     );
     const form = el(
@@ -1083,7 +1084,7 @@ export function mountSettings({
     }
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      void saveEditor();
+      if (sharedActions !== true) void saveEditor();
     });
     form.addEventListener('input', publish);
     form.addEventListener('change', publish);

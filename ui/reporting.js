@@ -16,6 +16,7 @@ export function renderReporting({
   lead,
   status,
   confirm,
+  sharedActions,
   setDraft,
   navigate,
   inventory,
@@ -209,11 +210,11 @@ export function renderReporting({
         enabled,
         el('span', { text: 'Enable scheduled reports' }),
       ),
-      actions(save, revert, cancel, progress),
+      actions(...(sharedActions === true ? [] : [save, revert]), cancel, progress),
     );
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      void saveEditor();
+      if (sharedActions !== true) void saveEditor();
     });
     inventory
       .querySelectorAll('.memory-connection-select')
