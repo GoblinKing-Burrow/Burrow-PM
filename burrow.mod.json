@@ -1,7 +1,7 @@
 {
   "id": "burrow-pm",
   "name": "Projeckt MisManagement",
-  "version": "2026.12.31",
+  "version": "2027.01.01",
   "server": "server/index.mjs",
   "ui": {
     "control": "ui/control.js",
